@@ -1,35 +1,71 @@
-# PowerShell 7 Updater Runbook
+# PowerShell 7 Updater
 
-This repository contains an Azure Automation Runbook and a standalone PowerShell script for ensuring PowerShell 7 is installed and up-to-date on Windows systems.
+This repository contains a standalone Windows updater and an Azure Automation
+runbook for installing or updating the 64-bit stable release of PowerShell 7.
 
-## Files
+Both scripts query the latest GitHub release, prefer its `win-x64` MSI, and fall
+back to the `win-x64` ZIP package when the release does not publish an MSI. They
+verify the selected package against the release checksum, compare versions, and
+install only when the installed version is older. Existing newer versions are
+left unchanged.
 
-### 🔧 powershell7updater.ps1
+## Requirements
 
-This script:
+- Windows x64
+- Windows PowerShell 5.1 or PowerShell 7
+- Internet access to `api.github.com` and `github.com`
+- Local administrator rights to install software
 
-- Checks the installed version of PowerShell 7.
-- Retrieves the latest release from GitHub.
-- Installs or updates PowerShell 7 silently if needed.
+## Standalone updater
 
-You can run this locally or in a scheduled task.
+Run `powershell7updater.ps1` from an elevated console:
 
-### ☁️ powershell7updaterrunbook.ps1
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\powershell7updater.ps1
+```
 
-This script is designed to be used as an **Azure Automation Runbook**.
-It:
+The script requests elevation when it is not already running as an
+administrator. It downloads the package to the temporary directory and removes
+temporary files after the installation attempt. MSI installations run silently
+and report an installer-requested restart. ZIP installations are staged and
+placed in `$env:ProgramFiles\PowerShell\7`; the machine `PATH` is updated when
+needed. Run from Windows PowerShell 5.1 when updating with a ZIP package,
+because a currently running PowerShell 7 process may hold the destination files
+open.
 
-- Logs output to **Log Analytics** (if configured).
-- Supports deployment via Bicep or ARM templates.
-- Can be scheduled to run weekly.
+This script can be used interactively or from a scheduled task. A scheduled task
+must run as a local administrator with the highest privileges enabled, because
+an unattended task cannot approve a UAC prompt.
 
-> You can use the raw URL of `powershell7updaterrunbook.ps1` in your Bicep template to publish it automatically.
+## Azure Automation runbook
 
-## Example
+`powershell7updaterrunbook.ps1` is intended for a **Windows Hybrid Runbook
+Worker**. A standard Azure Automation cloud sandbox cannot update the
+PowerShell installation on a separate machine.
 
-You can deploy the runbook using a Bicep file like:
+Use a Windows PowerShell 5.1 Hybrid Runbook Worker for ZIP package updates. The
+Hybrid Runbook Worker identity must:
 
-```bicep
-publishContentLink: {
-  uri: 'https://raw.githubusercontent.com/wtblanch/Powershell7Updater/main/powershellupdaterrunbook.ps1'
-}
+- have local administrator rights;
+- be able to execute `msiexec.exe`; and
+- have outbound HTTPS access to the PowerShell GitHub release endpoints.
+
+Import and schedule this script in Azure Automation, then assign the schedule
+to the intended Hybrid Runbook Worker. The script fails explicitly when it is
+run without administrator rights or on a non-Windows worker.
+
+## Installation behavior
+
+- The latest stable `PowerShell-<version>-win-x64.msi` asset is preferred.
+- Releases without an MSI use `PowerShell-<version>-win-x64.zip`.
+- Downloaded packages are verified with the release's `hashes.sha256` asset.
+- ZIP updates back up the existing installation and restore it if installation
+  fails.
+- MSI exit code `3010` or `1641` is reported as a successful installation that
+  requires a restart.
+- Other nonzero MSI exit codes cause the script to fail.
+- Preview and ARM64 releases are not installed.
+
+This repository does not configure Log Analytics, publish an Automation
+runbook, or include Bicep or ARM deployment templates.
